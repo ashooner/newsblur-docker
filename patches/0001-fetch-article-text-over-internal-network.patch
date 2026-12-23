@@ -1,0 +1,13 @@
+diff --git a/apps/rss_feeds/text_importer.py b/apps/rss_feeds/text_importer.py
+index 68bb2ffc..b3fb25a6 100644
+--- a/apps/rss_feeds/text_importer.py
++++ b/apps/rss_feeds/text_importer.py
+@@ -605,7 +605,7 @@ class TextImporter:
+                 domain = "staging.newsblur.com"
+             protocol = "https"
+             if settings.DOCKERBUILD:
+-                domain = "haproxy"
++                domain = "newsblur_node:8008"
+                 protocol = "http"
+             url = f"{protocol}://{domain}/rss_feeds/original_text_fetcher?url={url}"
+ 

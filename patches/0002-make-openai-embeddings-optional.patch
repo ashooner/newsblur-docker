@@ -1,0 +1,151 @@
+diff --git a/apps/rss_feeds/models.py b/apps/rss_feeds/models.py
+index 1deeb74a..d9e4da73 100644
+--- a/apps/rss_feeds/models.py
++++ b/apps/rss_feeds/models.py
+@@ -1657,6 +1657,9 @@ class Feed(models.Model):
+     @classmethod
+     def find_similar_feeds(cls, feed_ids=None, offset=0, limit=5):
+         combined_content_vector = SearchFeed.generate_combined_feed_content_vector(feed_ids)
++        if combined_content_vector is None:
++            return []
++
+         results = SearchFeed.vector_query(
+             combined_content_vector, feed_ids_to_exclude=feed_ids, offset=offset, max_results=limit
+         )
+@@ -5166,6 +5169,9 @@ class MStory(mongo.Document):
+ 
+     def fetch_similar_stories(self, feed_ids=None, offset=0, limit=5):
+         combined_content_vector = DiscoverStory.generate_combined_story_content_vector([self.story_hash])
++        if combined_content_vector is None:
++            return []
++
+         results = DiscoverStory.vector_query(
+             combined_content_vector,
+             feed_ids_to_include=feed_ids,
+diff --git a/apps/search/models.py b/apps/search/models.py
+index cc7eddd4..406b5100 100644
+--- a/apps/search/models.py
++++ b/apps/search/models.py
+@@ -23,7 +23,7 @@ from celery.exceptions import SoftTimeLimitExceeded
+ from django.conf import settings
+ from django.contrib.auth.models import User
+ from mongoengine.queryset import NotUniqueError
+-from openai import APITimeoutError, OpenAI
++from openai import OpenAI, OpenAIError
+ 
+ from apps.search.projection_matrix import project_vector
+ from apps.search.tasks import (
+@@ -36,7 +36,7 @@ from apps.search.tasks import (
+     IndexSubscriptionsForSearch,
+ )
+ from utils import log as logging
+-from utils.ai_functions import setup_openai_model
++from utils.ai_functions import embeddings_configured, setup_openai_model
+ from utils.feed_functions import chunks
+ from utils.llm_costs import LLMCostTracker
+ 
+@@ -1136,7 +1136,11 @@ class DiscoverStory:
+             vector = cls.fetch_story_content_vector(story_hash)
+             if not vector:
+                 vector = cls.generate_story_content_vector(story_hash)
+-            vectors.append(vector)
++            if vector:
++                vectors.append(vector)
++
++        if not vectors:
++            return None
+ 
+         combined_vector = np.mean(vectors, axis=0)
+         normalized_combined_vector = combined_vector / np.linalg.norm(combined_vector)
+@@ -1147,6 +1151,9 @@ class DiscoverStory:
+     def generate_story_content_vector(cls, story_hash):
+         from apps.rss_feeds.models import MStory
+ 
++        if not embeddings_configured():
++            return []
++
+         try:
+             story = MStory.objects.get(story_hash=story_hash)
+         except MStory.DoesNotExist:
+@@ -1190,8 +1197,8 @@ class DiscoverStory:
+ 
+         try:
+             response = client.embeddings.create(model=model_name, input=truncated_text)
+-        except APITimeoutError as e:
+-            logging.debug(f" ***> ~FROpenAI API timeout: {e}")
++        except OpenAIError as e:
++            logging.debug(f" ***> ~FRStory embedding failed: {e}")
+             return []
+ 
+         # Track embedding cost
+@@ -1495,7 +1502,7 @@ class SearchFeed:
+                 "bool": {
+                     "must": {
+                         "script_score": {
+-                            "query": {"match_all": {}},
++                            "query": {"exists": {"field": "content_vector"}},
+                             "script": {
+                                 "source": "cosineSimilarity(params.query_vector, 'content_vector') + 1.0",
+                                 "params": {"query_vector": query_vector},
+@@ -1699,7 +1706,7 @@ class SearchFeed:
+                         "bool": {
+                             "must": {
+                                 "script_score": {
+-                                    "query": {"match_all": {}},
++                                    "query": {"exists": {"field": "content_vector"}},
+                                     "script": {
+                                         "source": similarity,
+                                         "params": {"query_vector": [float(value) for value in vector]},
+@@ -1740,7 +1747,11 @@ class SearchFeed:
+             vector = cls.fetch_feed_content_vector(feed_id)
+             if not vector:
+                 vector = cls.generate_feed_content_vector(feed_id)
+-            vectors.append(vector)
++            if vector:
++                vectors.append(vector)
++
++        if not vectors:
++            return None
+ 
+         combined_vector = np.mean(vectors, axis=0)
+         normalized_combined_vector = combined_vector / np.linalg.norm(combined_vector)
+@@ -1751,6 +1762,9 @@ class SearchFeed:
+     def generate_feed_content_vector(cls, feed_id):
+         from apps.rss_feeds.models import Feed
+ 
++        if not embeddings_configured():
++            return None
++
+         feed = Feed.objects.get(id=feed_id)
+ 
+         stories = feed.get_stories()
+@@ -1783,7 +1797,11 @@ class SearchFeed:
+ 
+         client = OpenAI(api_key=settings.OPENAI_API_KEY)
+ 
+-        response = client.embeddings.create(model=model_name, input=truncated_text)
++        try:
++            response = client.embeddings.create(model=model_name, input=truncated_text)
++        except OpenAIError as e:
++            logging.debug(f" ***> ~FRFeed embedding failed: {e}")
++            return None
+ 
+         # Track embedding cost
+         LLMCostTracker.record_embedding(
+diff --git a/utils/ai_functions.py b/utils/ai_functions.py
+index 96f74c27..b54702e7 100644
+--- a/utils/ai_functions.py
++++ b/utils/ai_functions.py
+@@ -11,6 +11,12 @@ import tiktoken
+ from django.conf import settings
+ 
+ 
++def embeddings_configured():
++    """False when OPENAI_API_KEY is unset or still a docker_local_settings.py placeholder."""
++    key = getattr(settings, "OPENAI_API_KEY", None)
++    return bool(key) and "XXXXXXXX" not in key
++
++
+ def setup_openai_model(openai_model):
+     openai.api_key = settings.OPENAI_API_KEY
+     try:

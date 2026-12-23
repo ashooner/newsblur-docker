@@ -1,0 +1,17 @@
+diff --git a/apps/reader/forms.py b/apps/reader/forms.py
+index aa644606..b79d9b4e 100644
+--- a/apps/reader/forms.py
++++ b/apps/reader/forms.py
+@@ -221,8 +221,10 @@ class SignupForm(forms.Form):
+             RNewUserQueue.add_user(new_user.pk)
+             if new_user.email:
+                 EmailNewUser.delay(user_id=new_user.pk)
+-            if getattr(settings, "AUTO_PREMIUM_NEW_USERS", False):
+-                new_user.profile.activate_premium(record_acquisition=False)
++            if getattr(settings, "AUTO_PREMIUM_ARCHIVE_NEW_USERS", False):
++                new_user.profile.activate_archive(never_expire=True)
++            elif getattr(settings, "AUTO_PREMIUM_NEW_USERS", False):
++                new_user.profile.activate_premium(never_expire=True, record_acquisition=False)
+             elif getattr(settings, "AUTO_ENABLE_NEW_USERS", False):
+                 new_user.profile.activate_free()
+ 
